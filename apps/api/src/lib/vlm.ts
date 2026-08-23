@@ -19,11 +19,29 @@ const MODEL = "@cf/qwen/qwen3.8-27b";
 
 /**
  * Qwen 3.8 reasons before answering, and on a dense receipt that thinking is
- * most of the cost and nearly all of the latency. Measured at 21-110 seconds,
+ * most of the cost and nearly all of the latency. Measured at 20-110 seconds,
  * so the ceiling is generous — a slow read still beats making you type in
  * thirteen lines by hand.
  */
-const TIMEOUT_MS = 180_000;
+const TIMEOUT_MS = 120_000;
+
+/**
+ * Workers AI intermittently answers a perfectly good request with
+ * `500 {"code":6001,"message":"Server Error"}`. Observed once in roughly a
+ * dozen identical calls, with the same payload succeeding immediately after.
+ *
+ * Retried rather than surfaced, because the alternative is telling someone who
+ * just waited twenty seconds that their receipt was refused, when trying again
+ * would have worked. Only 5xx and network failures are retried — a 4xx is a
+ * real answer and repeating it would just cost another twenty seconds.
+ */
+const ATTEMPTS = 3;
+const BACKOFF_MS = [1_000, 3_000];
+
+/** Total budget across attempts, so a bad run cannot hang the request forever. */
+const DEADLINE_MS = 240_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Enough for the reasoning plus a long receipt. Too low truncates mid-JSON. */
 const MAX_TOKENS = 6000;
@@ -120,46 +138,67 @@ export async function scanWithVlm(imageBase64: string): Promise<VlmScan> {
   const token = process.env.CLOUDFLARE_AI_TOKEN;
   if (!account || !token) throw new VlmError("Receipt scanning is not configured on this server.");
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  let res: Response;
-  try {
-    res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${MODEL}`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "image_url", image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
-              { type: "text", text: PROMPT },
-            ],
-          },
+  const payload = JSON.stringify({
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "image_url", image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+          { type: "text", text: PROMPT },
         ],
-        max_tokens: MAX_TOKENS,
-        // Nothing here benefits from variety; the same receipt should read the
-        // same way twice.
-        temperature: 0,
-      }),
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new VlmError("Reading the receipt took too long. Try again, or enter it by hand.");
+      },
+    ],
+    max_tokens: MAX_TOKENS,
+    // Nothing here benefits from variety; the same receipt should read the same
+    // way twice.
+    temperature: 0,
+  });
+
+  const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${MODEL}`;
+  const startedAt = Date.now();
+  let res: Response | null = null;
+
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      // Out of budget: stop rather than start an attempt that cannot finish.
+      if (Date.now() - startedAt > DEADLINE_MS) break;
+      await sleep(BACKOFF_MS[attempt - 1] ?? 3_000);
     }
-    throw new VlmError("Could not reach the receipt reader.");
-  } finally {
-    clearTimeout(timer);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: payload,
+      });
+    } catch (err) {
+      res = null;
+      const timedOut = err instanceof Error && err.name === "AbortError";
+      console.error(`workers-ai attempt ${attempt + 1} ${timedOut ? "timed out" : "failed"}`);
+      continue;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.ok) break;
+
+    const body = await res.text();
+    console.error(`workers-ai ${res.status} (attempt ${attempt + 1}): ${body.slice(0, 300)}`);
+    // 4xx is a real answer about this request; repeating it changes nothing.
+    if (res.status < 500) {
+      if (res.status === 429) {
+        throw new VlmError("Out of daily scanning allowance. Enter this one by hand.");
+      }
+      throw new VlmError("The receipt reader refused the request.");
+    }
+    res = null;
   }
 
-  if (!res.ok) {
-    const body = await res.text();
-    console.error(`workers-ai ${res.status}: ${body.slice(0, 500)}`);
-    if (res.status === 429) {
-      throw new VlmError("Out of daily scanning allowance. Enter this one by hand.");
-    }
-    throw new VlmError("The receipt reader refused the request.");
+  if (!res) {
+    throw new VlmError("The receipt reader is having a moment. Try again, or enter it by hand.");
   }
 
   // Chat-shaped response: the text is on choices[0].message.content, not on the
