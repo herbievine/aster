@@ -85,9 +85,18 @@ export const receipts = new Hono()
       rows = await ocrRows(base64);
     } catch (err) {
       if (err instanceof VisionError) {
-        // 502, not 500: the failure is upstream, and the client's answer is to
-        // enter the receipt by hand rather than to retry.
-        return c.json({ error: `OCR failed: ${err.message}` }, 502);
+        /**
+         * 422, deliberately not a 5xx.
+         *
+         * "I could not turn this image into line items" is a real answer to a
+         * well-formed request, and the reason why — no billing, bad key, out of
+         * quota — is the whole value of the response. **Cloudflare replaces the
+         * body of any origin 5xx with its own error page**, so a 502 here
+         * reaches the phone as a bare "error code: 502" and the actual
+         * diagnosis is lost between the server and the person holding the
+         * receipt. A 4xx passes through untouched.
+         */
+        return c.json({ error: err.message }, 422);
       }
       throw err;
     }
