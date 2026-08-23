@@ -10,7 +10,7 @@
  *   pnpm test
  */
 
-import { parseReceipt, rowsFromVision } from "../src/lib/receipt.ts";
+import { fold, parseReceipt, rowsFromVision } from "../src/lib/receipt.ts";
 import { unitPriceCents } from "../src/lib/units.ts";
 
 /**
@@ -261,6 +261,14 @@ for (const degrees of [90, -90, 180, 7]) {
 }
 
 // ---------------------------------------------------------------------------
+
+// Matching a printed label to a product you already have is what stops you
+// re-categorising the same thing every week.
+section("label folding");
+check("a ligature matches its expansion", fold("HACHÉ BŒUF"), fold("Hache Boeuf"));
+check("accents are ignored", fold("Crème Fraîche"), fold("creme fraiche"));
+check("oeuf matches its ligature", fold("ŒUFS"), "oeufs");
+check("different products still differ", fold("Boeuf") === fold("Poulet"), false);
 
 section("unit conversion");
 check("900 g of chicken for 8,09 is 8,99/kg", unitPriceCents(809, 0.9, "kg", "kg"), 899);

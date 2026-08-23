@@ -516,9 +516,21 @@ function vendorFrom(rows: string[]): string | null {
   return null;
 }
 
-/** Lowercase and strip accents, for comparing names people type inconsistently. */
+/**
+ * Lowercase, expand ligatures, strip accents. The comparison key for anything a
+ * person might write two ways.
+ *
+ * Ligatures are expanded before the accent pass because they are not accents:
+ * "\u0153" is its own letter (U+0152), so NFD leaves it whole and "B\u0152UF" never
+ * matches a product recorded as "Boeuf". French food labels are full of b\u0153uf
+ * and \u0153uf, so without this the two most expensive lines on a meat receipt stay
+ * uncategorised \u2014 and an uncategorised line teaches the price history nothing.
+ */
 export function fold(s: string): string {
   return s
+    .replace(/\u0153/gi, "oe")
+    .replace(/\u00e6/gi, "ae")
+    .replace(/\u00df/g, "ss")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
