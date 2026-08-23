@@ -1,0 +1,9 @@
+node_modules
+dist
+.turbo
+/data
+*.local
+.env
+.env.production
+.DS_Store
+*.log
