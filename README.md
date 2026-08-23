@@ -51,9 +51,31 @@ Such a line is still stored, just without a comparable price.
 ## Reading a receipt
 
 `apps/api/src/lib/receipt.ts`. Vision returns words and where they sat on the
-page, not structure. Rows are rebuilt by clustering words on their vertical
-midpoint — Vision's own `fullTextAnnotation.text` reads in paragraph order,
-which on a two-column till roll interleaves labels and prices unpredictably.
+page, not structure. Two things make reading them more than a sort.
+
+**The photo is rarely upright.** A receipt is long and thin, so it gets
+photographed sideways as often as not. Vision reads rotated text fine but
+reports boxes in image coordinates, which means "same row" is not "same y".
+The page is straightened first using the text's own baseline direction — a
+word's first-to-second vertex runs along its baseline whatever the page
+rotation — after which rows can be clustered horizontally. Tested at 90, -90,
+180 and 7 degrees.
+
+**"The last price on the row" is wrong.** It holds on a French till roll with
+one price column. A Belgian one prints three — `Prijs`, `Totaal`, and `LG`, the
+returnable-glass deposit that is `0,00` on almost every line — so the last
+number is a deposit and every line reads as costing nothing.
+
+The total is identified by arithmetic instead: on a priced row, one number is
+the quantity times another. That holds whatever order the columns are in and
+whatever else is printed beside them, so it needs no knowledge of the layout.
+Verified against a real 13-line Etterbeek receipt, where `quantity x Prijs`
+reproduces `Totaal` on every line and the parse reconciles to the printed
+`Goederen` total exactly.
+
+> `Goederen` (goods) is preferred over `Te betalen` (amount tendered) when a
+> receipt prints both, because the latter includes the bottle deposit — which
+> is not a line, and would make an otherwise perfect parse look 30 cents wrong.
 
 The cases that matter, all covered by `pnpm test`:
 
@@ -62,12 +84,12 @@ The cases that matter, all covered by `pnpm test`:
 | `PLT BLC FILET 8,09` then `0,900 kg x 8,99 EUR/kg` | 0.9 kg for 8,09 → 8,99/kg |
 | `RIZ LONG 1KG 1,89` | 1 kg for 1,89 → 1,89/kg |
 | `YAOURT NATURE 4 x 0,45 1,80` | 4 units for 1,80 |
-| `TOTAL 17,77`, `CARTE BANCAIRE …` | not groceries |
+| `0,508 kg Haché Bœuf 24,45 12,42 0,00` | 0.508 kg for 12,42 → 24,45/kg |
+| `2 Yaourt Entier 2,92 5,84 0,30` | 2 units for 5,84, deposit ignored |
+| a label too long for its row, numbers on the next | one item |
+| `TOTAL`, `Te betalen`, `Leeggoed`, `BANCONTACT` | not groceries |
 
-> A weight printed on its own row is how every French till prints anything sold
-> by weight, and it is exactly where €/kg matters most. The rate on that row
-> (`8,99 EUR/kg`) is a price per kilo, not a line total — counting it as one
-> would invent a purchase that never happened.
+Noise words are French *and* Dutch, because Brussels tills print either.
 
 **Nothing is saved straight from a photo.** `POST /receipts/scan` proposes;
 `POST /receipts` stores what you confirmed. OCR misreads a decimal often enough
