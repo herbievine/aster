@@ -60,6 +60,8 @@ const PROMPT = [
   '{"vendor":"","date":"YYYY-MM-DD","goodsTotal":0.0,',
   '"items":[{"label":"","qty":0.0,"unit":"kg|L|unit","unitPrice":0.0,"lineTotal":0.0}]}',
   "unitPrice is the price-per-unit column (Prijs); lineTotal is the line total column (Totaal).",
+  "goodsTotal is the total for the goods only (Goederen, or the sub-total), NOT the amount",
+  "paid (Te betalen, Total), which can include a bottle deposit that is not a product line.",
   "Ignore the deposit column (LG) and all payment, tax and total rows.",
   "unit is kg when the quantity is a weight in kilograms, L for litres, otherwise unit.",
   "Transcribe digits exactly as printed. Do NOT calculate any value: if a number is not",
