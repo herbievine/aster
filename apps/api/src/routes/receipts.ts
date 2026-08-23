@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.js";
 import * as schema from "../db/schema.js";
+import { peek, start } from "../lib/jobs.js";
 import { fold, normaliseLabel, parseReceipt, vendorSlug } from "../lib/receipt.js";
 import { isCanonicalUnit, unitPriceCents } from "../lib/units.js";
 import { ocrRows, VisionError } from "../lib/vision.js";
@@ -67,18 +68,74 @@ function suggestProduct(
   return hit?.id ?? null;
 }
 
+/**
+ * Read a photo into a proposed receipt, and attach what is already known about
+ * each line — the vendor it probably belongs to, and the product each label has
+ * been confirmed as before.
+ *
+ * Two readers, in order of how well they actually work:
+ *
+ * 1. A vision model on Workers AI, which sees the page — so a sideways photo, a
+ *    three-column Belgian layout and a label that wraps onto the next row all
+ *    stop being anyone's problem. Measured at 98.7% of fields correct across
+ *    repeat runs on a real receipt.
+ * 2. Google Vision OCR plus the deterministic parser in `receipt.ts`, the
+ *    fallback for when the model is unavailable or out of allowance.
+ */
+async function read(base64: string) {
+  let parsed: VlmScan;
+  if (vlmConfigured()) {
+    parsed = await scanWithVlm(base64);
+  } else {
+    const rows = await ocrRows(base64);
+    // The deterministic parser has no opinion about which lines are doubtful —
+    // its failure mode is dropping a row, not inventing one.
+    const fallback = parseReceipt(rows);
+    parsed = {
+      ...fallback,
+      items: fallback.items.map((i) => ({ ...i, suspect: null })),
+      warnings: [],
+    };
+  }
+
+  const vendor = parsed.vendorName
+    ? db
+        .select()
+        .from(schema.vendors)
+        .where(eq(schema.vendors.slug, vendorSlug(parsed.vendorName)))
+        .get()
+    : undefined;
+  const allProducts = db.select().from(schema.products).all();
+
+  const items = parsed.items.map((item) => ({
+    ...item,
+    suggestedProductId: suggestProduct(item.rawLabel, vendor?.id ?? null, allProducts),
+  }));
+
+  // The printed total is echoed alongside the sum of the lines so the review
+  // screen can say "these do not add up" — the one check a vision model cannot
+  // pass by being merely self-consistent, since it requires reading a separate
+  // number correctly as well as every line.
+  return {
+    vendorName: parsed.vendorName,
+    vendorId: vendor?.id ?? null,
+    purchasedAt: parsed.purchasedAt,
+    total: parsed.total,
+    itemsTotal: items.reduce((sum, i) => sum + i.lineTotal, 0),
+    items,
+    warnings: parsed.warnings,
+    rows: parsed.rows,
+  };
+}
+
 export const receipts = new Hono()
   /**
-   * Read a photographed receipt and propose its contents. Writes nothing.
+   * Start reading a photographed receipt. Writes nothing to the database.
    *
-   * Two readers, in order of how well they actually work:
-   *
-   * 1. A vision model on Workers AI, which sees the page — so a sideways photo,
-   *    a three-column Belgian layout and a label that wraps onto the next row
-   *    all stop being anyone's problem. Measured at 98.7% of fields correct
-   *    across repeat runs on a real receipt.
-   * 2. Google Vision OCR plus the deterministic parser in `receipt.ts`, which
-   *    is the fallback when the model is unavailable or out of allowance.
+   * Answers 202 with a job id rather than the result, because a read takes
+   * 20-110 seconds and **Cloudflare gives a proxied request 100 seconds** before
+   * returning a 524 and discarding whatever the origin was about to say. The
+   * client polls `GET /receipts/scan/:jobId`.
    *
    * The image arrives base64-encoded in JSON rather than as multipart: it goes
    * straight back out to the reader in that form, so decoding it here would be
@@ -90,69 +147,34 @@ export const receipts = new Hono()
     // Data URLs are what a browser's FileReader hands you; accept both forms.
     const base64 = body.image.replace(/^data:[^;]+;base64,/, "");
 
-    /**
-     * 422 for every "I could not read this", deliberately not a 5xx.
-     *
-     * It is a real answer to a well-formed request, and the reason why — no
-     * allowance left, no billing, a blurred photo — is the whole value of the
-     * response. **Cloudflare replaces the body of any origin 5xx with its own
-     * error page**, so a 502 here reaches the phone as a bare "error code: 502"
-     * and the diagnosis is lost between the server and the person holding the
-     * receipt. A 4xx passes through untouched.
-     */
-    let parsed: VlmScan;
-    if (vlmConfigured()) {
-      try {
-        parsed = await scanWithVlm(base64);
-      } catch (err) {
-        if (err instanceof VlmError) return c.json({ error: err.message }, 422);
-        throw err;
-      }
-    } else {
-      try {
-        const rows = await ocrRows(base64);
-        // The deterministic parser has no opinion about which lines are
-        // doubtful — its failure mode is dropping a row, not inventing one.
-        const fallback = parseReceipt(rows);
-        parsed = {
-          ...fallback,
-          items: fallback.items.map((i) => ({ ...i, suspect: null })),
-          warnings: [],
-        };
-      } catch (err) {
-        if (err instanceof VisionError) return c.json({ error: err.message }, 422);
-        throw err;
-      }
-    }
+    const jobId = start(
+      () => read(base64),
+      (err: unknown) => {
+        // Everything the readers raise is already a sentence meant for a
+        // person; anything else is a bug and should not be quoted at them.
+        if (err instanceof VlmError || err instanceof VisionError) return err.message;
+        console.error("scan failed:", err);
+        return "Something went wrong reading that receipt.";
+      },
+    );
+    return c.json({ jobId }, 202);
+  })
 
-    const vendor = parsed.vendorName
-      ? db
-          .select()
-          .from(schema.vendors)
-          .where(eq(schema.vendors.slug, vendorSlug(parsed.vendorName)))
-          .get()
-      : undefined;
-    const allProducts = db.select().from(schema.products).all();
-
-    const items = parsed.items.map((item) => ({
-      ...item,
-      suggestedProductId: suggestProduct(item.rawLabel, vendor?.id ?? null, allProducts),
-    }));
-
-    // The printed total is echoed alongside the sum of the lines so the review
-    // screen can say "these do not add up" — the one check a vision model
-    // cannot pass by being merely self-consistent, since it requires reading a
-    // separate number correctly as well as every line.
-    return c.json({
-      vendorName: parsed.vendorName,
-      vendorId: vendor?.id ?? null,
-      purchasedAt: parsed.purchasedAt,
-      total: parsed.total,
-      itemsTotal: items.reduce((sum, i) => sum + i.lineTotal, 0),
-      items,
-      warnings: parsed.warnings,
-      rows: parsed.rows,
-    });
+  /**
+   * Poll a scan.
+   *
+   * 200 for every outcome including failure, because the *request* succeeded —
+   * the answer just happens to be "it did not work, and here is why". Reporting
+   * a failed read as a 4xx or 5xx here would put the explanation back at the
+   * mercy of the proxy, which is the whole problem this endpoint exists to
+   * route around.
+   */
+  .get("/scan/:jobId", (c) => {
+    const state = peek<Awaited<ReturnType<typeof read>>>(c.req.param("jobId"));
+    // Expired or unknown. Told apart from "still working" so a client that
+    // slept for an hour stops polling instead of waiting forever.
+    if (!state) return c.json({ status: "expired" as const });
+    return c.json(state);
   })
 
   /**

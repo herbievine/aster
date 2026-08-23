@@ -91,6 +91,18 @@ The cases that matter, all covered by `pnpm test`:
 
 Noise words are French *and* Dutch, because Brussels tills print either.
 
+Reading is a **job, not a request**. A read takes 20-110 seconds and Cloudflare
+gives a proxied request 100 seconds before returning a 524 and discarding
+whatever the origin was about to say — so `POST /receipts/scan` answers `202`
+with a job id and the client polls. The poll returns `200` even for a failed
+read, because the request succeeded; the answer is just "it didn't work, and
+here's why". Putting that explanation in a 5xx would hand it back to the proxy
+to throw away, which is the whole problem the job exists to route around.
+
+Jobs live in memory with a 15-minute TTL. A scan in flight is worth nothing
+after a restart — the photo is still on the phone — so persisting it would buy
+nothing and cost a table.
+
 **Nothing is saved straight from a photo.** `POST /receipts/scan` proposes;
 `POST /receipts` stores what you confirmed. OCR misreads a decimal often enough
 that auto-saving would poison the price history, and a price wrong by a factor
@@ -174,7 +186,8 @@ No `/api` prefix — the API is its own host.
 | `GET` | `/vendors` | shops, with receipt counts |
 | `GET` `POST` | `/products` | list with cheapest price; create |
 | `GET` `PATCH` `DELETE` | `/products/:id` | detail with per-vendor prices and history |
-| `POST` | `/receipts/scan` | OCR a photo and **propose** its lines; writes nothing |
+| `POST` | `/receipts/scan` | start reading a photo; `202 {jobId}`, writes nothing |
+| `GET` | `/receipts/scan/:jobId` | poll it: `pending` / `done` / `error` / `expired` |
 | `GET` `POST` | `/receipts` | history; store a confirmed receipt |
 | `GET` `DELETE` | `/receipts/:id` | |
 | `GET` `POST` | `/recipes` | |

@@ -71,10 +71,45 @@ export const updateProduct = (id: string, body: { name?: string; category?: stri
 export const deleteProduct = (id: string) => send<{ ok: true }>("DELETE", `/products/${id}`);
 
 /**
- * OCR a photographed receipt. Returns a proposal and writes nothing — the
+ * Read a photographed receipt. Returns a proposal and writes nothing — the
  * review screen is what turns it into a receipt.
+ *
+ * Two requests, not one. A read takes 20-110 seconds and Cloudflare gives a
+ * proxied request 100 seconds before returning a 524 and throwing away the
+ * answer, so the server starts a job and this polls it. Every request either
+ * way is fast; only the work in between is slow.
  */
-export const scanReceipt = (image: string) => send<Scan>("POST", "/receipts/scan", { image });
+export async function scanReceipt(
+  image: string,
+  /** Called on each poll, so the UI can show something other than a spinner. */
+  onTick?: (secondsWaited: number) => void,
+): Promise<Scan> {
+  const { jobId } = await send<{ jobId: string }>("POST", "/receipts/scan", { image });
+
+  const startedAt = Date.now();
+  // Generous: a slow read is still far better than typing in thirteen lines.
+  const DEADLINE_MS = 240_000;
+  const INTERVAL_MS = 2_000;
+
+  while (Date.now() - startedAt < DEADLINE_MS) {
+    await new Promise((r) => setTimeout(r, INTERVAL_MS));
+    const state = await request<
+      | { status: "pending" }
+      | { status: "done"; result: Scan }
+      | { status: "error"; error: string }
+      | { status: "expired" }
+    >(`/receipts/scan/${jobId}`);
+
+    if (state.status === "done") return state.result;
+    // The server's message is already a sentence meant for a person.
+    if (state.status === "error") throw new ApiError(422, state.error);
+    if (state.status === "expired") {
+      throw new ApiError(410, "That scan expired before it finished. Try again.");
+    }
+    onTick?.(Math.round((Date.now() - startedAt) / 1000));
+  }
+  throw new ApiError(408, "Reading the receipt took too long. Try again, or enter it by hand.");
+}
 
 export const getReceipts = () => request<ReceiptSummary[]>("/receipts");
 export const getReceipt = (id: string) => request<Receipt>(`/receipts/${id}`);

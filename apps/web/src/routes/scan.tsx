@@ -84,16 +84,19 @@ function ScanPage() {
   const [warnings, setWarnings] = useState<string[]>([]);
   const [source, setSource] = useState<"ocr" | "manual">("manual");
   const [busy, setBusy] = useState(false);
+  /** Seconds spent on the current read, so the button can count rather than hang. */
+  const [waited, setWaited] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const onPhoto = async (file: File) => {
     setBusy(true);
+    setWaited(0);
     setError(null);
     try {
       // Shrunk here rather than server-side: it saves the upload as well as
       // the reader's input tokens, and a phone on mobile data feels it most.
       const base64 = await downscale(file);
-      const scan = await scanReceipt(base64);
+      const scan = await scanReceipt(base64, setWaited);
       setSource("ocr");
       setVendorName(scan.vendorName ?? "");
       setPurchasedAt(scan.purchasedAt ?? today());
@@ -218,7 +221,11 @@ function ScanPage() {
             disabled={busy}
           >
             <Camera className="size-4" aria-hidden="true" />
-            {busy ? "Reading…" : rows.length ? "Photograph another" : "Photograph the receipt"}
+            {busy
+              ? `Reading… ${waited}s`
+              : rows.length
+                ? "Photograph another"
+                : "Photograph the receipt"}
           </Button>
         </>
       ) : null}
