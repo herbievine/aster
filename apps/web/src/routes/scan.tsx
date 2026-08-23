@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Camera, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Camera, Plus, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Detail } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -9,8 +9,10 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { scanReceipt } from "@/lib/api";
 import { euros, label as pretty, today } from "@/lib/format";
+import { downscale } from "@/lib/image";
 import { useCreateReceipt, useMeta, useProducts, useVendors } from "@/lib/queries";
 import type { Unit } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 /** The unit a line's printed unit implies for a brand-new product. */
 function guessUnit(written: string): Unit {
@@ -37,6 +39,8 @@ interface Row {
   newName: string;
   newCategory: string;
   newUnit: Unit;
+  /** Why the reader thinks this line may be wrong. Null when it looks fine. */
+  suspect: string | null;
 }
 
 let counter = 0;
@@ -52,6 +56,7 @@ const blankRow = (): Row => ({
   newName: "",
   newCategory: "other",
   newUnit: "unit",
+  suspect: null,
 });
 
 /**
@@ -76,6 +81,7 @@ function ScanPage() {
   /** The printed total, kept to check the lines against. */
   const [printedTotal, setPrintedTotal] = useState<number | null>(null);
   const [rawText, setRawText] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [source, setSource] = useState<"ocr" | "manual">("manual");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,18 +90,16 @@ function ScanPage() {
     setBusy(true);
     setError(null);
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("Could not read that file"));
-        reader.readAsDataURL(file);
-      });
+      // Shrunk here rather than server-side: it saves the upload as well as
+      // the reader's input tokens, and a phone on mobile data feels it most.
+      const base64 = await downscale(file);
       const scan = await scanReceipt(base64);
       setSource("ocr");
       setVendorName(scan.vendorName ?? "");
       setPurchasedAt(scan.purchasedAt ?? today());
       setPrintedTotal(scan.total);
-      setRawText(scan.rows.join("\n"));
+      setRawText(scan.rows.length ? scan.rows.join("\n") : null);
+      setWarnings(scan.warnings ?? []);
       setRows(
         scan.items.map((item) => ({
           key: rowKey(),
@@ -107,6 +111,7 @@ function ScanPage() {
           newName: titleCase(item.rawLabel),
           newCategory: "other",
           newUnit: guessUnit(item.unit),
+          suspect: item.suspect,
         })),
       );
       if (scan.items.length === 0) {
@@ -120,7 +125,15 @@ function ScanPage() {
   };
 
   const setRow = (key: string, patch: Partial<Row>) =>
-    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+    setRows((rs) =>
+      rs.map((r) => {
+        if (r.key !== key) return r;
+        // Touching one of the flagged fields is you answering the question, so
+        // the warning clears rather than nagging for the rest of the session.
+        const answered = "quantity" in patch || "unit" in patch || "price" in patch;
+        return { ...r, ...patch, ...(answered ? { suspect: null } : {}) };
+      }),
+    );
 
   const cents = (s: string): number => Math.round(Number(s.replace(",", ".")) * 100);
   const linesTotal = rows.reduce((sum, r) => sum + (cents(r.price) || 0), 0);
@@ -242,6 +255,20 @@ function ScanPage() {
         </div>
       </Card>
 
+      {warnings.length > 0 ? (
+        <ul className="mb-3 space-y-1 rounded-lg bg-amber-500/10 px-3 py-2">
+          {warnings.map((w) => (
+            <li
+              key={w}
+              className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400"
+            >
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              {w}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {mismatch !== null ? (
         <p className="mb-3 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
           The receipt says {euros(mismatch)} but these lines add up to {euros(linesTotal)}. A line
@@ -269,7 +296,13 @@ function ScanPage() {
         <ul className="space-y-2">
           {rows.map((row) => (
             <li key={row.key}>
-              <Card className="gap-2 p-3">
+              <Card className={cn("gap-2 p-3", row.suspect && "ring-2 ring-amber-500/60")}>
+                {row.suspect ? (
+                  <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    {row.suspect}
+                  </p>
+                ) : null}
                 <div className="flex gap-2">
                   <Input
                     value={row.rawLabel}

@@ -19,6 +19,12 @@ export interface Meta {
   units: Unit[];
   /** Whether receipt scanning is configured; false hides the camera button. */
   ocr: boolean;
+  /**
+   * Which reader answers. "model" sees the page and copes with any layout;
+   * "ocr" is the deterministic parser, which only knows the layouts it was
+   * written for. Null when scanning is off.
+   */
+  scanner: "model" | "ocr" | null;
 }
 
 export interface Vendor {
@@ -63,6 +69,12 @@ export interface ScannedItem {
   lineTotal: number;
   /** A remembered alias, or a name match. Null when it is genuinely new. */
   suggestedProductId: string | null;
+  /**
+   * Why this line might be misread, or null when it passed every check. A
+   * vision model can produce a self-consistent wrong line, so these are the
+   * checks made against arithmetic rather than against the model's own output.
+   */
+  suspect: string | null;
 }
 
 export interface Scan {
@@ -73,6 +85,8 @@ export interface Scan {
   total: number | null;
   itemsTotal: number;
   items: ScannedItem[];
+  /** Receipt-level problems worth showing above the lines. */
+  warnings: string[];
   rows: string[];
 }
 

@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { db } from "./db/index.js";
 import * as schema from "./db/schema.js";
+import { vlmConfigured } from "./lib/vlm.js";
 import { plans } from "./routes/plans.js";
 import { PRODUCT_CATEGORIES, products } from "./routes/products.js";
 import { receipts } from "./routes/receipts.js";
@@ -41,9 +42,9 @@ const routes = app
    * than duplicated in the web bundle — a category the API would reject is not
    * a category the UI should be able to offer.
    *
-   * `ocr` says whether receipt scanning is actually available, so the client can
+   * `ocr` says whether receipt scanning is available at all, so the client can
    * offer the photo button or fall back to manual entry instead of finding out
-   * only when an upload fails.
+   * only when an upload fails. `scanner` says which reader answers.
    */
   .get("/meta", (c) =>
     c.json({
@@ -51,7 +52,11 @@ const routes = app
       proteins: PROTEINS,
       equipment: EQUIPMENT,
       units: ["kg", "L", "unit"],
-      ocr: Boolean(process.env.GOOGLE_VISION_API_KEY),
+      ocr: vlmConfigured() || Boolean(process.env.GOOGLE_VISION_API_KEY),
+      // Which reader is live. "model" sees the page and handles any layout;
+      // "ocr" is the deterministic parser, which only knows the layouts it was
+      // written for. Shown in settings so a bad scan has an explanation.
+      scanner: vlmConfigured() ? "model" : process.env.GOOGLE_VISION_API_KEY ? "ocr" : null,
     }),
   )
 

@@ -59,13 +59,19 @@ function SettingsPage() {
         <h2 className="mb-1 px-1 text-sm font-semibold text-muted-foreground">Receipt scanning</h2>
         <Card className="px-4 py-3">
           <p className="text-sm">
-            {meta?.ocr
-              ? "Configured. Photograph a receipt and the lines are read for you."
-              : "Not configured — receipts can still be entered by hand."}
+            {meta?.scanner === "model"
+              ? "On, using a vision model. It reads the page, so a sideways photo or an unfamiliar layout is fine."
+              : meta?.scanner === "ocr"
+                ? "On, using OCR and the built-in parser. It only knows the receipt layouts it was written for."
+                : "Off — receipts can still be entered by hand."}
           </p>
-          {meta?.ocr ? null : (
+          {meta?.scanner ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              Set GOOGLE_VISION_API_KEY on the API to turn scanning on.
+              Nothing is saved straight from a photo: you confirm every line first.
+            </p>
+          ) : (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN on the API to turn scanning on.
             </p>
           )}
         </Card>
